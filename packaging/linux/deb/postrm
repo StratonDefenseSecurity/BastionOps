@@ -1,0 +1,15 @@
+#!/bin/sh
+# BastionOps .deb post-removal
+set -e
+
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
+fi
+
+# "apt purge bastionops" also deletes configuration, logs and telemetry.
+# "apt remove" keeps them for forensic review.
+if [ "$1" = "purge" ]; then
+    rm -rf /var/lib/bastionops /var/log/bastionops /etc/bastionops
+fi
+
+exit 0

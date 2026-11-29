@@ -32,13 +32,14 @@ public class ConfigurationTests : IDisposable
 
         Assert.NotNull(result);
         Assert.Equal("1.0.0", result.system_version);
-        Assert.Equal("MAXIMUM_ISOLATION", result.security_level);
+        Assert.Equal("DEFENSIVE_MONITORING", result.security_level);
         Assert.NotNull(result.logging);
         Assert.True(result.logging.enabled);
         Assert.NotNull(result.whitelisted_processes);
         Assert.Single(result.whitelisted_processes);
         Assert.NotNull(result.network_rules);
-        Assert.True(result.network_rules.block_all_outbound_by_default);
+        Assert.False(result.network_rules.block_all_outbound_by_default);
+        Assert.False(result.network_rules.allow_global_outbound_block);
         Assert.NotNull(result.protection_settings);
         Assert.True(result.protection_settings.auto_terminate_threats);
     }
@@ -85,7 +86,8 @@ public class ConfigurationTests : IDisposable
     {
         var rules = new NetworkRules
         {
-            block_all_outbound_by_default = true,
+            block_all_outbound_by_default = false,
+            allow_global_outbound_block = false,
             allowed_dns_resolvers = new List<string> { "1.1.1.1", "8.8.8.8" }
         };
 
@@ -141,7 +143,7 @@ public class ConfigurationTests : IDisposable
         return new CdsConfiguration
         {
             system_version = "1.0.0",
-            security_level = "MAXIMUM_ISOLATION",
+            security_level = "DEFENSIVE_MONITORING",
             logging = new LoggingConfig
             {
                 enabled = true,
@@ -161,7 +163,8 @@ public class ConfigurationTests : IDisposable
             },
             network_rules = new NetworkRules
             {
-                block_all_outbound_by_default = true,
+                block_all_outbound_by_default = false,
+                allow_global_outbound_block = false,
                 allowed_dns_resolvers = new List<string> { "1.1.1.1", "8.8.8.8" }
             },
             registry_monitor_paths = new List<string>

@@ -1,15 +1,61 @@
 {
-  "system_version": "1.0.0",
-  "security_level": "MAXIMUM_ISOLATION",
+  "system_version": "2.2.4",
+  "security_level": "DEFENSIVE_MONITORING",
   "logging": {
     "enabled": true,
-    "log_path": "C:\\ProgramData\\CDS\\logs\\audit.log"
+    "log_path": "C:\\ProgramData\\BastionOps\\logs\\audit.log"
+  },
+  "telemetry": {
+    "enabled": true,
+    "max_file_size_mb": 25,
+    "retention_days": 14,
+    "durable_critical_writes": true,
+    "remote": {
+      "enabled": false,
+      "endpoint": "",
+      "bearer_token": "",
+      "device_id": "",
+      "timeout_seconds": 5,
+      "allow_loopback_http": false
+    }
+  },
+  "behavioral_detection": {
+    "enabled": true,
+    "window_seconds": 300,
+    "suspicious_threshold": 6.0,
+    "high_confidence_threshold": 10.0,
+    "max_events": 512,
+    "duplicate_suppression_seconds": 15,
+    "adaptive_memory_enabled": true,
+    "adaptive_bonus_max": 1.25,
+    "adaptive_learning_rate": 0.08
+  },
+  "process_telemetry": {
+    "enabled": true,
+    "capture_all_process_events": false,
+    "max_command_line_length": 512
+  },
+  "windows_event_telemetry": {
+    "enabled": true,
+    "observe_powershell_operational": true,
+    "observe_security_process_creation": true
+  },
+  "enterprise_security": {
+    "enabled": true,
+    "tamper_resistance": true,
+    "verify_telemetry_integrity": true,
+    "verify_service_health": true,
+    "alert_on_sensor_degradation": true,
+    "health_interval_seconds": 30,
+    "integrity_window_minutes": 15,
+    "alert_cooldown_seconds": 300,
+    "service_name": "CDSDaemon",
+    "event_log_service_name": "EventLog"
   },
   "whitelisted_processes": [
     {
       "name": "explorer.exe",
       "path": "C:\\Windows\\explorer.exe",
-      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
       "allow_screen_capture": true,
       "allow_keyboard_hooks": true,
       "allow_network_outbound": false
@@ -17,14 +63,14 @@
     {
       "name": "svchost.exe",
       "path": "C:\\Windows\\System32\\svchost.exe",
-      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
       "allow_screen_capture": false,
       "allow_keyboard_hooks": false,
       "allow_network_outbound": true
     }
   ],
   "network_rules": {
-    "block_all_outbound_by_default": true,
+    "block_all_outbound_by_default": false,
+    "allow_global_outbound_block": false,
     "allowed_dns_resolvers": ["1.1.1.1", "8.8.8.8"]
   },
   "registry_monitor_paths": [
@@ -40,6 +86,6 @@
     "enable_network_protection": true,
     "enable_persistence_monitor": true,
     "scan_interval_ms": 1000,
-    "auto_terminate_threats": true
+    "auto_terminate_threats": false
   }
 }

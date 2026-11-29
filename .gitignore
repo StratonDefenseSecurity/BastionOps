@@ -1,1 +1,19 @@
-Nothing should be ignored since only a source code file (Program.cs) was modified and there are no build artifacts, dependencies, or temporary files in the changes.
+# Generated .NET artifacts
+**/bin/
+**/obj/
+
+# Local codebase-memory index
+.codebase-memory/
+
+# Published artifacts
+build/
+
+# Local telemetry and logs
+logs/
+telemetry/
+
+# Rust build output
+rust/target/
+
+# Windows Sandbox file with local absolute paths (tests/manual/Crear-Sandbox.ps1)
+tests/manual/*.wsb
