@@ -1,0 +1,24 @@
+#!/bin/sh
+# BastionOps .deb post-installation
+set -e
+
+if [ "$1" = "configure" ]; then
+    install -d -m 0700 -o root -g root /var/lib/bastionops /var/lib/bastionops/state /var/log/bastionops
+    install -d -m 0700 -o root -g root /etc/bastionops
+    chmod 0600 /etc/bastionops/config.json 2>/dev/null || true
+
+    # Never start with a stale isolation from a previous install.
+    /opt/bastionops/bastionops network-failsafe >/dev/null 2>&1 || true
+
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload
+        systemctl enable bastionops.service bastionops-failsafe.timer >/dev/null 2>&1 || true
+        systemctl start bastionops-failsafe.timer || true
+        systemctl restart bastionops.service || true
+    fi
+
+    echo "BastionOps instalado. Estado: sudo bastionops status"
+    echo "Recuperación de red: sudo bastionops restore-network"
+fi
+
+exit 0

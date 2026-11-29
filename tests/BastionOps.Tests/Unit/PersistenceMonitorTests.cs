@@ -78,11 +78,17 @@ public class PersistenceMonitorTests : IDisposable
     }
 
     [Fact]
-    public void IsHashWhitelisted_MethodExists()
+    public void BehaviorAllowlistPolicy_IsAvailable()
     {
-        var method = typeof(PersistenceMonitor).GetMethod("IsHashWhitelisted",
-            BindingFlags.NonPublic | BindingFlags.Instance);
-
-        Assert.NotNull(method);
+        Assert.True(ProcessBehaviorPolicy.IsConfiguredExecutablePath(
+            @"C:\Windows\System32\notepad.exe",
+            new[]
+            {
+                new WhitelistEntry
+                {
+                    name = "notepad.exe",
+                    path = @"C:\Windows\System32\notepad.exe"
+                }
+            }));
     }
 }

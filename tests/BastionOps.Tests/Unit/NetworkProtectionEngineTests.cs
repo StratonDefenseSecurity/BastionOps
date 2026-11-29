@@ -27,6 +27,7 @@ public class NetworkProtectionEngineTests : IDisposable
             network_rules = new NetworkRules
             {
                 block_all_outbound_by_default = false,
+                allow_global_outbound_block = false,
                 allowed_dns_resolvers = new System.Collections.Generic.List<string>()
             }
         };

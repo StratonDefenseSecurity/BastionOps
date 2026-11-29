@@ -1,0 +1,42 @@
+[Unit]
+Description=BastionOps host protection (Straton Defense & Security)
+Documentation=file:/usr/share/doc/bastionops/README.md
+After=network.target local-fs.target
+Wants=bastionops-failsafe.timer
+
+[Service]
+Type=simple
+ExecStart=/opt/bastionops/bastionops service
+Restart=on-failure
+RestartSec=10
+
+# Hardening: the agent reads the whole system but can only write its own
+# state and logs. It needs no network listener. Since 2.4 the agent is a
+# native static binary (Rust): no JIT, so writable+executable memory is denied.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/bastionops /var/log/bastionops
+ProtectHome=read-only
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+# Unix sockets (journal), netlink (nftables) and IP (reading /proc only).
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
+# DAC_READ_SEARCH: read users' authorized_keys/.bashrc; SYS_PTRACE: read
+# /proc/<pid>/exe and environ of other users; NET_ADMIN: remove an expired
+# nftables isolation; AUDIT_READ/SYSLOG: read the journal.
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_SYS_PTRACE CAP_NET_ADMIN CAP_AUDIT_READ CAP_SYSLOG
+AmbientCapabilities=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

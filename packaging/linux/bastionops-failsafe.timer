@@ -1,0 +1,11 @@
+[Unit]
+Description=BastionOps network failsafe: at boot and every 15 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=15min
+AccuracySec=1min
+Unit=bastionops-failsafe.service
+
+[Install]
+WantedBy=timers.target

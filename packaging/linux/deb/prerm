@@ -1,0 +1,23 @@
+#!/bin/sh
+# BastionOps .deb pre-removal
+set -e
+
+if [ -d /run/systemd/system ]; then
+    case "$1" in
+        remove|deconfigure)
+            systemctl stop bastionops.service bastionops-failsafe.timer >/dev/null 2>&1 || true
+            systemctl disable bastionops.service bastionops-failsafe.timer >/dev/null 2>&1 || true
+            ;;
+        upgrade)
+            systemctl stop bastionops.service >/dev/null 2>&1 || true
+            ;;
+    esac
+fi
+
+# A removed agent must never leave the host isolated.
+if [ "$1" = "remove" ] || [ "$1" = "deconfigure" ]; then
+    /opt/bastionops/bastionops restore-network >/dev/null 2>&1 \
+        || nft delete table inet bastionops_isolation >/dev/null 2>&1 || true
+fi
+
+exit 0

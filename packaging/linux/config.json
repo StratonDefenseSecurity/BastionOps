@@ -1,0 +1,37 @@
+{
+  "scan_interval_seconds": 5,
+  "process_monitor": true,
+  "persistence_monitor": true,
+  "network_monitor": true,
+  "auth_monitor": true,
+  "kernel_module_monitor": true,
+  "ssh_bruteforce_threshold": 10,
+  "suspicious_remote_ports": [4444, 4445, 1337, 31337, 6666, 6667, 9001, 5555],
+  "isolation_allow_addresses": [],
+  "auto_terminate_threats": false,
+  "telemetry": {
+    "enabled": true,
+    "max_file_size_mb": 25,
+    "retention_days": 14,
+    "durable_critical_writes": true,
+    "remote": {
+      "enabled": false,
+      "endpoint": "",
+      "bearer_token": "",
+      "device_id": "",
+      "timeout_seconds": 5,
+      "allow_loopback_http": false
+    }
+  },
+  "behavioral_detection": {
+    "enabled": true,
+    "window_seconds": 300,
+    "suspicious_threshold": 6.0,
+    "high_confidence_threshold": 10.0,
+    "max_events": 512,
+    "duplicate_suppression_seconds": 15,
+    "adaptive_memory_enabled": true,
+    "adaptive_bonus_max": 1.25,
+    "adaptive_learning_rate": 0.08
+  }
+}

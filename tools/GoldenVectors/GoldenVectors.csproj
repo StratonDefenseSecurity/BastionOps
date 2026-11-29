@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Build-time tool. Produces reference vectors from the C# implementation so
+    the Rust core can be checked byte for byte (JSON escaping, number and date
+    formatting, telemetry hashes, risk scores, redaction, nftables ruleset).
+    It only computes in memory and writes one JSON file: no firewall, service,
+    registry or network access.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <NoWarn>CA1416</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\..\src\shared\**\*.cs" Link="shared\%(RecursiveDir)%(Filename)%(Extension)" />
+    <Compile Include="..\..\src\linux\*.cs" Exclude="..\..\src\linux\Program.cs" Link="linux\%(Filename)%(Extension)" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
+  </ItemGroup>
+</Project>

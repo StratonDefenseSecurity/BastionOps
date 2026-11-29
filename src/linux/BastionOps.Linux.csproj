@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    BastionOps agent for Linux (Debian, Ubuntu, Fedora, RHEL, Arch... any
+    systemd distribution, x86-64). One self-contained binary: no .NET or
+    libicu required on the target. Packaged by scripts/Build-Release.ps1 as a
+    .deb and as a universal self-extracting installer (.run).
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <AssemblyName>bastionops</AssemblyName>
+    <RootNamespace>BastionOps.Linux</RootNamespace>
+    <Version>2.3.0</Version>
+    <Product>BastionOps</Product>
+    <Company>Straton Defense &amp; Security S.A.C.</Company>
+    <Copyright>Copyright 2026 Straton Defense &amp; Security S.A.C.</Copyright>
+    <RuntimeIdentifier>linux-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <DebugType>none</DebugType>
+    <Deterministic>true</Deterministic>
+    <!-- Windows-only APIs inside shared code are guarded with OperatingSystem.IsWindows(). -->
+    <WarningsAsErrors>CA1416</WarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\shared\**\*.cs" Link="shared\%(RecursiveDir)%(Filename)%(Extension)" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
+  </ItemGroup>
+</Project>

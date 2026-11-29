@@ -1,0 +1,27 @@
+[workspace]
+resolver = "2"
+members = ["core", "linux-agent", "win-failsafe"]
+
+[workspace.package]
+version = "2.4.0"
+edition = "2021"
+license = "Apache-2.0"
+authors = ["Straton Defense & Security S.A.C."]
+publish = false
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+sha2 = "0.10"
+ryu = "1"
+getrandom = "0.2"
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
+# Unwinding is kept on purpose: a failing sensor is caught and reported
+# (like the C# try/catch) instead of taking the whole agent down.
+panic = "unwind"

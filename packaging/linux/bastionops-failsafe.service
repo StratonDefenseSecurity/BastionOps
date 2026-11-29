@@ -1,0 +1,9 @@
+[Unit]
+Description=BastionOps network failsafe (removes expired or orphaned isolation)
+Documentation=file:/usr/share/doc/bastionops/README.md
+
+[Service]
+Type=oneshot
+ExecStart=/opt/bastionops/bastionops network-failsafe
+TimeoutStartSec=120
+UMask=0077

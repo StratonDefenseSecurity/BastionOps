@@ -8,17 +8,82 @@
     <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
     <AssemblyName>CdsInstaller</AssemblyName>
     <RootNamespace>CdsInstaller</RootNamespace>
-    <Version>2.1.0</Version>
-    <Authors>CDS Security Team</Authors>
-    <Description>CDS v2.1 GUI Installer - Zero-Friction Deployment</Description>
-    <Copyright>Copyright 2024</Copyright>
+    <Version>2.4.0</Version>
+    <Product>BastionOps</Product>
+    <Company>Straton Defense &amp; Security S.A.C.</Company>
+    <Authors>Straton Defense &amp; Security S.A.C.</Authors>
+    <Description>BastionOps unified Windows installer (agent, console and service)</Description>
+    <Copyright>Copyright 2026 Straton Defense &amp; Security S.A.C.</Copyright>
     <!-- Single-File Self-Contained Publishing -->
     <PublishSingleFile>true</PublishSingleFile>
     <SelfContained>true</SelfContained>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <ApplicationIcon>..\..\assets\branding\bastionops-icon.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Deterministic>true</Deterministic>
+    <DaemonPayload>..\..\build\BastionOps-win-x64\CapabilityDenialSystem.exe</DaemonPayload>
+    <!-- Native network failsafe (Rust, rust/win-failsafe). -->
+    <FailsafePayload>..\..\build\BastionOps-failsafe-win-x64\bastionops-failsafe.exe</FailsafePayload>
   </PropertyGroup>
+
+  <!--
+    Production: dotnet publish ... -p:BastionOpsRelease=true
+    The installer then refuses any unsigned installer or agent. A signature
+    that exists but does not verify always blocks, in every build.
+  -->
+  <PropertyGroup Condition="'$(BastionOpsRelease)' == 'true'">
+    <DefineConstants>$(DefineConstants);REQUIRE_SIGNATURE</DefineConstants>
+  </PropertyGroup>
+
   <ItemGroup>
-    <Reference Include="System.ServiceProcess" />
+    <PackageReference Include="System.ServiceProcess.ServiceController" Version="8.0.0" />
+    <None Include="..\..\assets\branding\bastionops-icon.ico" Link="bastionops-icon.ico" />
+    <EmbeddedResource Include="..\..\assets\branding\bastionops-straton-logo.png"
+                      LogicalName="CdsInstaller.BastionOpsLogo.png" />
+    <EmbeddedResource Include="..\..\config\whitelist.json"
+                      LogicalName="CdsInstaller.DefaultPolicy.json" />
+    <EmbeddedResource Include="$(DaemonPayload)"
+                      LogicalName="CdsInstaller.CapabilityDenialSystem.exe"
+                      Condition="Exists('$(DaemonPayload)')" />
+    <EmbeddedResource Include="$(FailsafePayload)"
+                      LogicalName="CdsInstaller.bastionops-failsafe.exe"
+                      Condition="Exists('$(FailsafePayload)')" />
   </ItemGroup>
+
+  <!--
+    The agent's SHA-256 is computed from the exact file being embedded and
+    embedded next to it. The installer verifies the extracted agent against
+    it before replacing anything and again once it is in place.
+  -->
+  <Target Name="EmbedDaemonHash" BeforeTargets="BeforeBuild" Condition="Exists('$(DaemonPayload)')">
+    <GetFileHash Files="$(DaemonPayload)" Algorithm="SHA256" HashEncoding="hex">
+      <Output TaskParameter="Hash" PropertyName="DaemonPayloadSha256" />
+    </GetFileHash>
+    <WriteLinesToFile File="$(IntermediateOutputPath)CapabilityDenialSystem.sha256"
+                      Lines="$(DaemonPayloadSha256)"
+                      Overwrite="true"
+                      WriteOnlyWhenDifferent="true" />
+    <ItemGroup>
+      <EmbeddedResource Include="$(IntermediateOutputPath)CapabilityDenialSystem.sha256"
+                        LogicalName="CdsInstaller.CapabilityDenialSystem.sha256" />
+      <FileWrites Include="$(IntermediateOutputPath)CapabilityDenialSystem.sha256" />
+    </ItemGroup>
+  </Target>
+
+  <!-- Same integrity check for the native failsafe. -->
+  <Target Name="EmbedFailsafeHash" BeforeTargets="BeforeBuild" Condition="Exists('$(FailsafePayload)')">
+    <GetFileHash Files="$(FailsafePayload)" Algorithm="SHA256" HashEncoding="hex">
+      <Output TaskParameter="Hash" PropertyName="FailsafePayloadSha256" />
+    </GetFileHash>
+    <WriteLinesToFile File="$(IntermediateOutputPath)bastionops-failsafe.sha256"
+                      Lines="$(FailsafePayloadSha256)"
+                      Overwrite="true"
+                      WriteOnlyWhenDifferent="true" />
+    <ItemGroup>
+      <EmbeddedResource Include="$(IntermediateOutputPath)bastionops-failsafe.sha256"
+                        LogicalName="CdsInstaller.bastionops-failsafe.sha256" />
+      <FileWrites Include="$(IntermediateOutputPath)bastionops-failsafe.sha256" />
+    </ItemGroup>
+  </Target>
 </Project>

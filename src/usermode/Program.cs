@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -7,9 +7,11 @@ using System.Linq;
 using System.Management;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
+using System.ServiceProcess;
 using ThreadingTimer = System.Threading.Timer;
 using Microsoft.Win32;
 
@@ -179,19 +181,13 @@ namespace CapabilityDenialSystem
 
     #region Configuration Classes
 
-    public class WhitelistEntry
-    {
-        public string name { get; set; }
-        public string path { get; set; }
-        public string sha256 { get; set; }
-        public bool allow_screen_capture { get; set; }
-        public bool allow_keyboard_hooks { get; set; }
-        public bool allow_network_outbound { get; set; }
-    }
-
     public class NetworkRules
     {
         public bool block_all_outbound_by_default { get; set; }
+        // A global outbound block is intentionally opt-in. The old policy
+        // enabled it by default and could disconnect a normal workstation
+        // before the operator had a chance to review the console.
+        public bool allow_global_outbound_block { get; set; }
         public List<string> allowed_dns_resolvers { get; set; }
     }
 
@@ -217,6 +213,11 @@ namespace CapabilityDenialSystem
         public string system_version { get; set; }
         public string security_level { get; set; }
         public LoggingConfig logging { get; set; }
+        public TelemetryConfig telemetry { get; set; }
+        public BehavioralDetectionConfig behavioral_detection { get; set; }
+        public ProcessTelemetryConfig process_telemetry { get; set; }
+        public WindowsEventTelemetryConfig windows_event_telemetry { get; set; }
+        public EnterpriseSecurityConfig enterprise_security { get; set; }
         public List<WhitelistEntry> whitelisted_processes { get; set; }
         public NetworkRules network_rules { get; set; }
         public List<string> registry_monitor_paths { get; set; }
@@ -225,91 +226,6 @@ namespace CapabilityDenialSystem
 
     #endregion
 
-    #region Logger
-
-    public static class CdsLogger
-    {
-        private static string _logPath = "C:\\ProgramData\\CDS\\logs\\audit.log";
-        private static readonly object _lockObj = new object();
-
-        public static void Initialize(string logPath)
-        {
-            _logPath = logPath;
-            try
-            {
-                string dir = Path.GetDirectoryName(_logPath);
-                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
-                {
-                    Directory.CreateDirectory(dir);
-                }
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"[ERROR] Failed to create log directory: {ex.Message}");
-            }
-        }
-
-        public static void Log(string level, string message, string source = "CDS")
-        {
-            string timestamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff");
-            string logEntry = $"[{timestamp}] [{level}] [{source}] {message}";
-            
-            lock (_lockObj)
-            {
-                try
-                {
-                    File.AppendAllText(_logPath, logEntry + Environment.NewLine);
-                    Console.WriteLine(logEntry);
-                }
-                catch (Exception ex)
-                {
-                    Console.WriteLine($"[{timestamp}] [ERROR] [Logger] Failed to write log: {ex.Message}");
-                }
-            }
-        }
-
-        public static void Info(string message, string source = "CDS") => Log("INFO", message, source);
-        public static void Warning(string message, string source = "CDS") => Log("WARNING", message, source);
-        public static void Error(string message, string source = "CDS") => Log("ERROR", message, source);
-        public static void Audit(string message, string source = "AUDIT") => Log("AUDIT", message, source);
-        public static void Threat(string message, string source = "THREAT") => Log("THREAT", message, source);
-    }
-
-    #endregion
-
-    #region Hash Utility
-
-    public static class HashUtility
-    {
-        public static string ComputeSha256(string filePath)
-        {
-            try
-            {
-                using (SHA256 sha256 = SHA256.Create())
-                using (FileStream fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
-                {
-                    byte[] hashBytes = sha256.ComputeHash(fs);
-                    return BitConverter.ToString(hashBytes).Replace("-", "").ToLowerInvariant();
-                }
-            }
-            catch (Exception ex)
-            {
-                CdsLogger.Error($"Failed to compute hash for {filePath}: {ex.Message}", "HashUtility");
-                return string.Empty;
-            }
-        }
-
-        public static bool VerifyFileHash(string filePath, string expectedHash)
-        {
-            if (string.IsNullOrEmpty(filePath) || string.IsNullOrEmpty(expectedHash))
-                return false;
-
-            string actualHash = ComputeSha256(filePath);
-            return actualHash.Equals(expectedHash, StringComparison.OrdinalIgnoreCase);
-        }
-    }
-
-    #endregion
 
     #region Module 1: Anti-Screen-Capture Engine
 
@@ -395,25 +311,10 @@ namespace CapabilityDenialSystem
 
         private bool IsWhitelisted(Process proc)
         {
-            try
-            {
-                string procPath = proc.MainModule?.FileName;
-                if (string.IsNullOrEmpty(procPath))
-                    return false;
-
-                string procHash = HashUtility.ComputeSha256(procPath);
-                
-                foreach (var entry in _config.whitelisted_processes)
-                {
-                    if (entry.sha256.Equals(procHash, StringComparison.OrdinalIgnoreCase))
-                    {
-                        return entry.allow_screen_capture;
-                    }
-                }
-            }
-            catch { }
-            
-            return false;
+            return ProcessBehaviorPolicy.Allows(
+                proc,
+                _config.whitelisted_processes,
+                entry => entry.allow_screen_capture);
         }
 
         private bool HasSuspiciousScreenCaptureBehavior(Process proc)
@@ -553,25 +454,10 @@ namespace CapabilityDenialSystem
 
         private bool IsWhitelisted(Process proc)
         {
-            try
-            {
-                string procPath = proc.MainModule?.FileName;
-                if (string.IsNullOrEmpty(procPath))
-                    return false;
-
-                string procHash = HashUtility.ComputeSha256(procPath);
-                
-                foreach (var entry in _config.whitelisted_processes)
-                {
-                    if (entry.sha256.Equals(procHash, StringComparison.OrdinalIgnoreCase))
-                    {
-                        return entry.allow_keyboard_hooks;
-                    }
-                }
-            }
-            catch { }
-            
-            return false;
+            return ProcessBehaviorPolicy.Allows(
+                proc,
+                _config.whitelisted_processes,
+                entry => entry.allow_keyboard_hooks);
         }
 
         private bool HasUnauthorizedHooks(Process proc)
@@ -652,10 +538,13 @@ namespace CapabilityDenialSystem
         private CdsConfiguration _config;
         private ThreadingTimer _injectionMonitorTimer;
         private Dictionary<int, ProcessSnapshot> _processSnapshots = new Dictionary<int, ProcessSnapshot>();
+        private readonly object _reportLock = new object();
+        private readonly Dictionary<int, DateTime> _lastInjectionReports = new Dictionary<int, DateTime>();
+        private static readonly TimeSpan InjectionReportCooldown = TimeSpan.FromMinutes(1);
 
         public ProcessInjectionMonitor(CdsConfiguration config)
         {
-            _config = config;
+            _config = config ?? throw new ArgumentNullException(nameof(config));
         }
 
         public void Start()
@@ -695,14 +584,15 @@ namespace CapabilityDenialSystem
                         if (IsSystemProcess(proc))
                             continue;
 
-                        if (CheckForInjectionIndicators(proc))
+                        bool injectionDetected = CheckForInjectionIndicators(proc);
+                        if (injectionDetected && ShouldReportInjection(pid, DateTime.UtcNow))
                         {
                             CdsLogger.Threat($"Process {proc.ProcessName} (PID: {pid}) shows injection indicators", "ProcessInjection");
-                            
-                            if (_config.protection_settings.auto_terminate_threats)
-                            {
-                                TerminateProcess(proc, "Process injection detected");
-                            }
+                        }
+
+                        if (injectionDetected && _config.protection_settings.auto_terminate_threats)
+                        {
+                            TerminateProcess(proc, "Process injection detected");
                         }
 
                         UpdateSnapshot(proc);
@@ -759,15 +649,14 @@ namespace CapabilityDenialSystem
                         {
                             if (mbi.Type == 0x00020000) 
                             {
-                                CdsLogger.Warning($"RWX memory region found in {proc.ProcessName} at {mbi.BaseAddress}", "ProcessInjection");
                                 return true;
                             }
                         }
 
-                        baseAddr = IntPtr.Add(mbi.BaseAddress, mbi.RegionSize.ToInt32());
-                        
-                        if (baseAddr.ToInt64() <= 0)
+                        long nextAddress = mbi.BaseAddress.ToInt64() + mbi.RegionSize.ToInt64();
+                        if (mbi.RegionSize.ToInt64() <= 0 || nextAddress <= mbi.BaseAddress.ToInt64())
                             break;
+                        baseAddr = new IntPtr(nextAddress);
                     }
                 }
                 finally
@@ -805,26 +694,24 @@ namespace CapabilityDenialSystem
 
                     while (Win32Api.VirtualQueryEx(hProcess, baseAddress, out mbi, (uint)Marshal.SizeOf<Win32Api.MEMORY_BASIC_INFORMATION>()))
                     {
-                        // Check for MEM_PRIVATE (not backed by a file/image on disk) AND executable permissions
+                        // Private RX memory is common in modern runtimes and is
+                        // only a low-confidence signal. Treat private RWX as a
+                        // higher-confidence injection indicator.
                         bool isPrivate = (mbi.Type == 0x20000); // MEM_PRIVATE
-                        bool isExecutable = (mbi.Protect & (0x10 | 0x20 | 0x40 | 0x80)) != 0; // PAGE_EXECUTE, EXECUTE_READ, EXECUTE_READWRITE, EXECUTE_WRITECOPY
+                        bool isWritableExecutable = (mbi.Protect & (0x40 | 0x80)) != 0; // PAGE_EXECUTE_READWRITE/WRITECOPY
 
-                        if (isPrivate && isExecutable && mbi.RegionSize.ToInt64() >= 4096) // Ignore tiny allocations
+                        if (isPrivate && isWritableExecutable && mbi.RegionSize.ToInt64() >= 4096)
                         {
-                            // Heuristic filter: Allow known JIT compilers to have some private executable memory
-                            string[] jitProcesses = { "dotnet", "java", "node", "chrome", "msedge", "firefox" };
-                            if (!jitProcesses.Contains(proc.ProcessName.ToLower()))
-                            {
-                                suspiciousRegionCount++;
-                                CdsLogger.Audit($"UNBACKED_EXEC_MEMORY_DETECTED - PID {proc.Id} ({proc.ProcessName}): Suspicious private executable memory at 0x{mbi.BaseAddress:X}, Size: {mbi.RegionSize}", "ProcessInjectionMonitor");
-                            }
+                            suspiciousRegionCount++;
                         }
 
-                        baseAddress = new IntPtr(mbi.BaseAddress.ToInt64() + mbi.RegionSize.ToInt64());
+                        long nextAddress = mbi.BaseAddress.ToInt64() + mbi.RegionSize.ToInt64();
+                        if (mbi.RegionSize.ToInt64() <= 0 || nextAddress <= mbi.BaseAddress.ToInt64())
+                            break;
+                        baseAddress = new IntPtr(nextAddress);
                     }
 
-                    // Threshold: More than 1 suspicious unbacked executable region in a non-JIT process is a critical threat
-                    return suspiciousRegionCount > 1;
+                    return suspiciousRegionCount > 0;
                 }
                 finally
                 {
@@ -849,48 +736,13 @@ namespace CapabilityDenialSystem
                         return true;
                 }
 
-                var handles = GetProcessHandles(proc);
-                foreach (var handle in handles)
-                {
-                    if (handle.Contains("memory") || handle.Contains("section"))
-                        return true;
-                }
+                // Do not invoke an optional Sysinternals binary from PATH. A
+                // missing or replaced helper would create a supply-chain and
+                // false-positive source.
             }
             catch { }
             
             return false;
-        }
-
-        private List<string> GetProcessHandles(Process proc)
-        {
-            var handles = new List<string>();
-            try
-            {
-                var psi = new ProcessStartInfo
-                {
-                    FileName = "handle.exe",
-                    Arguments = $"-p {proc.Id} -accepteula",
-                    RedirectStandardOutput = true,
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                };
-
-                using (var p = Process.Start(psi))
-                {
-                    string output = p.StandardOutput.ReadToEnd();
-                    p.WaitForExit();
-                    
-                    string[] lines = output.Split('\n');
-                    foreach (string line in lines)
-                    {
-                        if (!string.IsNullOrWhiteSpace(line))
-                            handles.Add(line.ToLower());
-                    }
-                }
-            }
-            catch { }
-            
-            return handles;
         }
 
         private void UpdateSnapshot(Process proc)
@@ -913,7 +765,10 @@ namespace CapabilityDenialSystem
                     if (snapshot.HandleCount > prev.HandleCount * 2 ||
                         snapshot.ThreadCount > prev.ThreadCount * 2)
                     {
-                        CdsLogger.Warning($"Rapid resource growth in {proc.ProcessName}: Handles {prev.HandleCount}->{snapshot.HandleCount}, Threads {prev.ThreadCount}->{snapshot.ThreadCount}", "ProcessInjection");
+                        if (ShouldReportInjection(pid, DateTime.UtcNow))
+                        {
+                            CdsLogger.Warning($"Rapid resource growth in {proc.ProcessName}: Handles {prev.HandleCount}->{snapshot.HandleCount}, Threads {prev.ThreadCount}->{snapshot.ThreadCount}", "ProcessInjection");
+                        }
                     }
                 }
 
@@ -928,6 +783,25 @@ namespace CapabilityDenialSystem
             foreach (int key in staleKeys)
             {
                 _processSnapshots.Remove(key);
+            }
+
+            lock (_reportLock)
+            {
+                foreach (int key in _lastInjectionReports.Keys.Where(k => !currentPids.Contains(k)).ToList())
+                    _lastInjectionReports.Remove(key);
+            }
+        }
+
+        private bool ShouldReportInjection(int pid, DateTime nowUtc)
+        {
+            lock (_reportLock)
+            {
+                if (_lastInjectionReports.TryGetValue(pid, out DateTime lastReport) &&
+                    nowUtc - lastReport < InjectionReportCooldown)
+                    return false;
+
+                _lastInjectionReports[pid] = nowUtc;
+                return true;
             }
         }
 
@@ -978,7 +852,10 @@ namespace CapabilityDenialSystem
             }
 
             CdsLogger.Info("Starting Network Protection Engine", "NetworkProtection");
-            
+
+            // An isolation from a previous boot (or an older release without
+            // leases) must not survive a service restart past its lease.
+            FirewallController.EnforcePanicLease(assumeRulesMayExist: true);
             ApplyFirewallRules();
             
             int interval = _config.protection_settings.scan_interval_ms * 5;
@@ -992,35 +869,24 @@ namespace CapabilityDenialSystem
         }
 
         /// <summary>
-        /// EMERGENCY: Instantly isolates the machine from all network traffic.
+        /// EMERGENCY: Adds BastionOps-owned block rules without changing other
+        /// firewall policy objects.
         /// </summary>
         public static void TriggerPanicMode()
         {
             try
             {
-                CdsLogger.Audit("CRITICAL_PANIC_MODE_ACTIVATED - EMERGENCY: Initiating total network isolation. Blocking all inbound/outbound traffic.", "NetworkProtectionEngine");
-
-                string panicScript = @"
-                    Set-NetFirewallProfile -Profile Domain,Public,Private -DefaultInboundAction Block -DefaultOutboundAction Block -Enabled True;
-                    Get-NetFirewallRule | Where-Object { $_.DisplayName -notmatch '^CDS_' } | Disable-NetFirewallRule;
-                ";
-
-                var psi = new ProcessStartInfo
+                CdsLogger.Audit(
+                    $"CRITICAL_PANIC_MODE_ACTIVATED - Adding BastionOps-owned inbound and outbound block rules for {FirewallController.DefaultPanicDuration.TotalHours:0.#} h (automatic expiry).",
+                    "NetworkProtectionEngine");
+                if (!FirewallController.TriggerPanicRules())
                 {
-                    FileName = "powershell.exe",
-                    Arguments = $"-ExecutionPolicy Bypass -NoProfile -Command \"{panicScript}\"",
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                };
-
-                using (var proc = Process.Start(psi))
-                {
-                    proc?.WaitForExit(10000);
+                    CdsLogger.Error("PANIC_MODE_RULES_PARTIALLY_APPLIED - One or more firewall rules failed.", "NetworkProtectionEngine");
+                    return;
                 }
-                
-                CdsLogger.Audit("PANIC_MODE_SUCCESS - Network isolation successfully enforced.", "NetworkProtectionEngine");
+                CdsLogger.Audit(
+                    "PANIC_MODE_RULES_APPLIED - Existing third-party and administrator firewall rules were preserved.",
+                    "NetworkProtectionEngine");
             }
             catch (Exception ex)
             {
@@ -1032,30 +898,46 @@ namespace CapabilityDenialSystem
         {
             try
             {
-                if (!_config.network_rules.block_all_outbound_by_default)
+                  const string managedOutboundBlockRule = "CDS_Default_Block_Outbound";
+                  NetworkRules rules = _config.network_rules ?? new NetworkRules();
+
+                  // Never inherit the legacy global block from an older
+                  // encrypted policy. It is only allowed when both flags are
+                  // explicitly present and enabled by an operator. The first
+                  // branch also removes a stale rule left by older versions.
+                  if (!rules.block_all_outbound_by_default || !rules.allow_global_outbound_block)
                 {
-                    CdsLogger.Info("Outbound blocking is disabled in configuration", "NetworkProtection");
+                      FirewallController.SetGlobalBlockApproval(false);
+                      FirewallController.RemoveRule(managedOutboundBlockRule);
+                       ReconcileWhitelistedProcesses(false);
+                      if (rules.block_all_outbound_by_default && !rules.allow_global_outbound_block)
+                      {
+                          CdsLogger.Warning(
+                              "Global outbound blocking was requested by a legacy or incomplete policy; safety gate kept network monitoring enabled without changing connectivity.",
+                              "NetworkProtection");
+                      }
+                      else
+                      {
+                          CdsLogger.Info("Outbound blocking is disabled; network protection is monitoring-only", "NetworkProtection");
+                      }
                     return;
                 }
 
-                CdsLogger.Info("Applying default outbound block policy", "NetworkProtection");
+                  CdsLogger.Warning("Explicit global outbound block policy enabled by operator configuration", "NetworkProtection");
+                // The failsafe task removes this rule unless the marker exists,
+                // so it must be written before the rule.
+                FirewallController.SetGlobalBlockApproval(true);
+                FirewallController.AddRule(
+                      $"name={managedOutboundBlockRule}",
+                    "dir=out", "action=block", "profile=any", "enable=yes",
+                    "description=BastionOps default outbound policy");
 
-                string ruleName = "CDS_Default_Block_Outbound";
-                string psCommand = $@"
-                    $existingRule = Get-NetFirewallRule -Name '{ruleName}' -ErrorAction SilentlyContinue
-                    if ($null -eq $existingRule) {{
-                        New-NetFirewallRule -Name '{ruleName}' -DisplayName 'CDS Default Block Outbound' -Direction Outbound -Action Block -Enabled True -Profile Any
-                    }}
-                ";
-
-                ExecutePowerShell(psCommand);
-
-                foreach (string dnsResolver in _config.network_rules.allowed_dns_resolvers)
+                foreach (string dnsResolver in _config.network_rules.allowed_dns_resolvers ?? new List<string>())
                 {
                     AllowDnsResolver(dnsResolver);
                 }
 
-                AllowWhitelistedProcesses();
+                ReconcileWhitelistedProcesses(true);
             }
             catch (Exception ex)
             {
@@ -1067,16 +949,20 @@ namespace CapabilityDenialSystem
         {
             try
             {
-                string ruleName = $"CDS_Allow_DNS_{resolver.Replace(".", "_")}";
-                string psCommand = $@"
-                    $existingRule = Get-NetFirewallRule -Name '{ruleName}' -ErrorAction SilentlyContinue
-                    if ($null -eq $existingRule) {{
-                        New-NetFirewallRule -Name '{ruleName}' -DisplayName 'CDS Allow DNS {resolver}' -Direction Outbound -Action Allow -Protocol UDP -RemotePort 53 -RemoteAddress '{resolver}' -Enabled True -Profile Any
-                    }}
-                ";
+                if (!System.Net.IPAddress.TryParse(resolver, out _))
+                {
+                    CdsLogger.Warning($"Ignoring invalid DNS resolver address: {resolver}", "NetworkProtection");
+                    return;
+                }
 
-                ExecutePowerShell(psCommand);
-                CdsLogger.Info($"Created firewall rule to allow DNS resolver {resolver}", "NetworkProtection");
+                string ruleName = $"CDS_Allow_DNS_{resolver.Replace('.', '_')}";
+                if (FirewallController.AddRule(
+                    $"name={ruleName}", "dir=out", "action=allow", "protocol=UDP",
+                    "remoteport=53", $"remoteip={resolver}", "profile=any", "enable=yes",
+                    $"description=BastionOps DNS allow rule for {resolver}"))
+                {
+                    CdsLogger.Info($"Created firewall rule to allow DNS resolver {resolver}", "NetworkProtection");
+                }
             }
             catch (Exception ex)
             {
@@ -1084,39 +970,68 @@ namespace CapabilityDenialSystem
             }
         }
 
-        private void AllowWhitelistedProcesses()
+        private void ReconcileWhitelistedProcesses(bool createRules)
         {
-            foreach (var entry in _config.whitelisted_processes)
+            foreach (WhitelistEntry entry in _config.whitelisted_processes ?? new List<WhitelistEntry>())
             {
-                if (entry.allow_network_outbound && !string.IsNullOrEmpty(entry.path))
-                {
-                    try
-                    {
-                        string ruleName = $"CDS_Allow_{entry.name.Replace(".", "_")}";
-                        string normalizedPath = entry.path.Replace("\\", "\\\\");
-                        
-                        string psCommand = $@"
-                            $existingRule = Get-NetFirewallRule -Name '{ruleName}' -ErrorAction SilentlyContinue
-                            if ($null -eq $existingRule) {{
-                                New-NetFirewallRule -Name '{ruleName}' -DisplayName 'CDS Allow {entry.name}' -Direction Outbound -Action Allow -Program '{normalizedPath}' -Enabled True -Profile Any
-                            }}
-                        ";
+                if (entry == null || string.IsNullOrWhiteSpace(entry.path))
+                    continue;
 
-                        ExecutePowerShell(psCommand);
-                        CdsLogger.Info($"Created firewall rule to allow {entry.name}", "NetworkProtection");
-                    }
-                    catch (Exception ex)
+                string normalizedPath = FirewallController.NormalizeProgramPath(entry.path);
+                if (string.IsNullOrEmpty(normalizedPath))
+                    continue;
+
+                string ruleName = BuildNetworkAllowRuleName(normalizedPath);
+                bool identityMatches = ProcessBehaviorPolicy.IsValidSha256(entry.sha256) &&
+                    ProcessBehaviorPolicy.IsConfiguredExecutablePath(normalizedPath, new[] { entry });
+
+                if (!createRules || !entry.allow_network_outbound || !identityMatches)
+                {
+                    FirewallController.RemoveRule(ruleName);
+                    if (createRules && entry.allow_network_outbound && !identityMatches)
                     {
-                        CdsLogger.Error($"Failed to create allow rule for {entry.name}: {ex.Message}", "NetworkProtection");
+                        CdsLogger.Warning(
+                            $"Ignoring network allow rule for {entry.path}: an exact path and matching SHA-256 are required.",
+                            "NetworkProtection");
+                    }
+                    continue;
+                }
+
+                try
+                {
+                    // Windows Firewall program rules are path-based. The
+                    // service therefore rechecks content identity on each
+                    // monitoring cycle and removes this rule if the file is
+                    // replaced or the protected policy no longer matches.
+                    string safeName = string.IsNullOrWhiteSpace(entry.name) ? "unnamed" : entry.name;
+                    if (FirewallController.AddRule(
+                        $"name={ruleName}", "dir=out", "action=allow", $"program={normalizedPath}",
+                        "profile=any", "enable=yes", $"description=BastionOps hash-bound allow rule for {safeName}"))
+                    {
+                        CdsLogger.Info($"Created hash-bound network allow rule for {safeName}", "NetworkProtection");
                     }
                 }
+                catch (Exception ex)
+                {
+                    CdsLogger.Error($"Failed to create allow rule for {entry.name}: {ex.Message}", "NetworkProtection");
+                }
             }
+        }
+
+        private static string BuildNetworkAllowRuleName(string normalizedPath)
+        {
+            using SHA256 sha256 = SHA256.Create();
+            string pathId = Convert.ToHexString(sha256.ComputeHash(Encoding.UTF8.GetBytes(normalizedPath))).ToLowerInvariant();
+            return $"CDS_Allow_{pathId}";
         }
 
         private void MonitorNetworkActivity(object state)
         {
             try
             {
+                FirewallController.EnforcePanicLease(assumeRulesMayExist: false);
+                NetworkRules rules = _config.network_rules ?? new NetworkRules();
+                ReconcileWhitelistedProcesses(rules.block_all_outbound_by_default && rules.allow_global_outbound_block);
                 var activeConnections = GetActiveConnections();
                 
                 foreach (var conn in activeConnections)
@@ -1138,21 +1053,13 @@ namespace CapabilityDenialSystem
             var connections = new List<string>();
             try
             {
-                var psi = new ProcessStartInfo
+                ProcessExecutionResult result = SafeProcessRunner.Run(
+                    Path.Combine(Environment.SystemDirectory, "netstat.exe"),
+                    new[] { "-ano" },
+                    TimeSpan.FromSeconds(10));
+                if (!result.TimedOut && result.ExitCode == 0)
                 {
-                    FileName = "netstat.exe",
-                    Arguments = "-ano",
-                    RedirectStandardOutput = true,
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                };
-
-                using (var p = Process.Start(psi))
-                {
-                    string output = p.StandardOutput.ReadToEnd();
-                    p.WaitForExit();
-                    
-                    string[] lines = output.Split('\n');
+                    string[] lines = result.StandardOutput.Split('\n');
                     foreach (string line in lines)
                     {
                         if (line.Contains("ESTABLISHED") || line.Contains("SYN_SENT"))
@@ -1162,7 +1069,10 @@ namespace CapabilityDenialSystem
                     }
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                CdsLogger.Warning($"Unable to enumerate active connections: {ex.Message}", "NetworkProtection");
+            }
             
             return connections;
         }
@@ -1184,37 +1094,6 @@ namespace CapabilityDenialSystem
             return false;
         }
 
-        private void ExecutePowerShell(string command)
-        {
-            try
-            {
-                var psi = new ProcessStartInfo
-                {
-                    FileName = "powershell.exe",
-                    Arguments = $"-ExecutionPolicy Bypass -Command \"{command}\"",
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                };
-
-                using (var p = Process.Start(psi))
-                {
-                    string output = p.StandardOutput.ReadToEnd();
-                    string error = p.StandardError.ReadToEnd();
-                    p.WaitForExit();
-                    
-                    if (!string.IsNullOrEmpty(error))
-                    {
-                        CdsLogger.Warning($"PowerShell warning: {error}", "NetworkProtection");
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                CdsLogger.Error($"PowerShell execution failed: {ex.Message}", "NetworkProtection");
-            }
-        }
     }
 
     #endregion
@@ -1297,33 +1176,9 @@ namespace CapabilityDenialSystem
         {
             try
             {
-                string psCommand = @"
-                    Get-ScheduledTask | Where-Object { $_.State -eq 'Ready' -or $_.State -eq 'Running' } | 
-                    ForEach-Object { $_.TaskPath + $_.TaskName }
-                ";
-
-                var psi = new ProcessStartInfo
+                foreach (string task in QueryScheduledTasks())
                 {
-                    FileName = "powershell.exe",
-                    Arguments = $"-ExecutionPolicy Bypass -Command \"{psCommand}\"",
-                    RedirectStandardOutput = true,
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                };
-
-                using (var p = Process.Start(psi))
-                {
-                    string output = p.StandardOutput.ReadToEnd();
-                    p.WaitForExit();
-                    
-                    string[] tasks = output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
-                    foreach (string task in tasks)
-                    {
-                        if (!string.IsNullOrWhiteSpace(task))
-                        {
-                            _taskSnapshot.Add(task.Trim());
-                        }
-                    }
+                    _taskSnapshot.Add(task);
                 }
             }
             catch (Exception ex)
@@ -1397,11 +1252,9 @@ namespace CapabilityDenialSystem
                     string executablePath = ExtractExecutablePath(entry);
                     if (!string.IsNullOrEmpty(executablePath) && File.Exists(executablePath))
                     {
-                        string fileHash = HashUtility.ComputeSha256(executablePath);
-                        
-                        if (!IsHashWhitelisted(fileHash))
+                        if (!ProcessBehaviorPolicy.IsConfiguredExecutablePath(executablePath, _config.whitelisted_processes))
                         {
-                            CdsLogger.Threat($"Non-whitelisted executable in registry: {executablePath} (Hash: {fileHash})", "PersistenceMonitor");
+                            CdsLogger.Threat($"Executable in registry is not behavior-allowlisted: {executablePath}", "PersistenceMonitor");
                             
                             if (_config.protection_settings.auto_terminate_threats)
                             {
@@ -1507,34 +1360,9 @@ namespace CapabilityDenialSystem
             try
             {
                 var currentTasks = new HashSet<string>();
-                
-                string psCommand = @"
-                    Get-ScheduledTask | Where-Object { $_.State -eq 'Ready' -or $_.State -eq 'Running' } | 
-                    ForEach-Object { $_.TaskPath + $_.TaskName }
-                ";
-
-                var psi = new ProcessStartInfo
+                foreach (string task in QueryScheduledTasks())
                 {
-                    FileName = "powershell.exe",
-                    Arguments = $"-ExecutionPolicy Bypass -Command \"{psCommand}\"",
-                    RedirectStandardOutput = true,
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                };
-
-                using (var p = Process.Start(psi))
-                {
-                    string output = p.StandardOutput.ReadToEnd();
-                    p.WaitForExit();
-                    
-                    string[] tasks = output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
-                    foreach (string task in tasks)
-                    {
-                        if (!string.IsNullOrWhiteSpace(task))
-                        {
-                            currentTasks.Add(task.Trim());
-                        }
-                    }
+                    currentTasks.Add(task);
                 }
 
                 var newTasks = currentTasks.Except(_taskSnapshot).ToList();
@@ -1552,48 +1380,70 @@ namespace CapabilityDenialSystem
             }
         }
 
+        private HashSet<string> QueryScheduledTasks()
+        {
+            var tasks = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            ProcessExecutionResult result = SafeProcessRunner.Run(
+                SafeProcessRunner.SchtasksPath,
+                new[] { "/Query", "/FO", "CSV", "/NH" },
+                TimeSpan.FromSeconds(30));
+
+            if (result.TimedOut || result.ExitCode != 0)
+            {
+                CdsLogger.Warning($"Scheduled task query failed with exit code {result.ExitCode}: {result.StandardError}", "PersistenceMonitor");
+                return tasks;
+            }
+
+            foreach (string line in result.StandardOutput.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                string trimmed = line.Trim();
+                if (trimmed.Length >= 2 && trimmed[0] == '"')
+                {
+                    int endQuote = trimmed.IndexOf('"', 1);
+                    if (endQuote > 1)
+                        tasks.Add(trimmed.Substring(1, endQuote - 1));
+                }
+                else
+                {
+                    string task = trimmed.Split(',')[0].Trim();
+                    if (!string.IsNullOrWhiteSpace(task))
+                        tasks.Add(task);
+                }
+            }
+
+            return tasks;
+        }
+
         private void AnalyzeAndRemediateTask(string taskName)
         {
             try
             {
-                string psCommand = $@"
-                    $task = Get-ScheduledTask -TaskPath '{taskName.Replace("'", "''")}' -ErrorAction SilentlyContinue
-                    if ($task) {{
-                        $action = $task.Actions | Select-Object -First 1
-                        if ($action) {{
-                            $action.Execute
-                        }}
-                    }}
-                ";
-
-                var psi = new ProcessStartInfo
+                ProcessExecutionResult result = SafeProcessRunner.Run(
+                    SafeProcessRunner.SchtasksPath,
+                    new[] { "/Query", "/TN", taskName, "/FO", "LIST", "/V" },
+                    TimeSpan.FromSeconds(15));
+                string executablePath = string.Empty;
+                foreach (string line in result.StandardOutput.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
                 {
-                    FileName = "powershell.exe",
-                    Arguments = $"-ExecutionPolicy Bypass -Command \"{psCommand}\"",
-                    RedirectStandardOutput = true,
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                };
-
-                using (var p = Process.Start(psi))
-                {
-                    string executablePath = p.StandardOutput.ReadToEnd().Trim();
-                    p.WaitForExit();
-                    
-                    if (!string.IsNullOrEmpty(executablePath) && File.Exists(executablePath))
+                    const string prefix = "Task To Run:";
+                    if (line.TrimStart().StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
                     {
-                        string fileHash = HashUtility.ComputeSha256(executablePath);
-                        
-                        if (!IsHashWhitelisted(fileHash))
-                        {
-                            CdsLogger.Threat($"Non-whitelisted executable in scheduled task: {executablePath}", "PersistenceMonitor");
-                            
-                            if (_config.protection_settings.auto_terminate_threats)
-                            {
-                                RemoveScheduledTask(taskName);
-                                CdsLogger.Audit($"Removed malicious scheduled task: {taskName}", "PersistenceMonitor");
-                            }
-                        }
+                        executablePath = line[(line.IndexOf(':') + 1)..].Trim();
+                        break;
+                    }
+                }
+
+                executablePath = ExtractExecutablePath(executablePath);
+                if (string.IsNullOrEmpty(executablePath) || !File.Exists(executablePath))
+                    return;
+
+                if (!ProcessBehaviorPolicy.IsConfiguredExecutablePath(executablePath, _config.whitelisted_processes))
+                {
+                    CdsLogger.Threat($"Executable in scheduled task is not behavior-allowlisted: {executablePath}", "PersistenceMonitor");
+                    if (_config.protection_settings.auto_terminate_threats)
+                    {
+                        RemoveScheduledTask(taskName);
+                        CdsLogger.Audit($"Removed malicious scheduled task: {taskName}", "PersistenceMonitor");
                     }
                 }
             }
@@ -1607,15 +1457,12 @@ namespace CapabilityDenialSystem
         {
             try
             {
-                string safeTaskName = taskName.Replace("'", "''");
-                string psCommand = $@"
-                    $task = Get-ScheduledTask -TaskPath '{safeTaskName}' -ErrorAction SilentlyContinue
-                    if ($task) {{
-                        Unregister-ScheduledTask -TaskPath '{safeTaskName}' -Confirm:$false
-                    }}
-                ";
-
-                ExecutePowerShell(psCommand);
+                ProcessExecutionResult result = SafeProcessRunner.Run(
+                    SafeProcessRunner.SchtasksPath,
+                    new[] { "/Delete", "/TN", taskName, "/F" },
+                    TimeSpan.FromSeconds(15));
+                if (result.TimedOut || result.ExitCode != 0)
+                    CdsLogger.Error($"Scheduled task deletion failed: {result.StandardError}", "PersistenceMonitor");
             }
             catch (Exception ex)
             {
@@ -1623,46 +1470,6 @@ namespace CapabilityDenialSystem
             }
         }
 
-        private bool IsHashWhitelisted(string hash)
-        {
-            if (string.IsNullOrEmpty(hash))
-                return false;
-
-            foreach (var entry in _config.whitelisted_processes)
-            {
-                if (entry.sha256.Equals(hash, StringComparison.OrdinalIgnoreCase))
-                    return true;
-            }
-
-            return false;
-        }
-
-        private void ExecutePowerShell(string command)
-        {
-            try
-            {
-                var psi = new ProcessStartInfo
-                {
-                    FileName = "powershell.exe",
-                    Arguments = $"-ExecutionPolicy Bypass -Command \"{command}\"",
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                };
-
-                using (var p = Process.Start(psi))
-                {
-                    p.StandardOutput.ReadToEnd();
-                    p.StandardError.ReadToEnd();
-                    p.WaitForExit();
-                }
-            }
-            catch (Exception ex)
-            {
-                CdsLogger.Error($"PowerShell execution failed: {ex.Message}", "PersistenceMonitor");
-            }
-        }
     }
 
     #endregion
@@ -1671,43 +1478,69 @@ namespace CapabilityDenialSystem
 
     public class CdsDaemon
     {
+        private readonly string _configOverride;
         private CdsConfiguration _config;
         private AntiScreenCaptureEngine _screenEngine;
         private AntiKeyloggingEngine _keylogEngine;
         private ProcessInjectionMonitor _injectionMonitor;
         private NetworkProtectionEngine _networkEngine;
         private PersistenceMonitor _persistenceMonitor;
+        private WindowsProcessTelemetryCollector _processTelemetry;
+        private WindowsEventTelemetryCollector _windowsEventTelemetry;
+        private EnterpriseSecurityMonitor _enterpriseSecurity;
+        private SensorHealthHeartbeat _daemonHeartbeat;
+        private readonly ManualResetEventSlim _stopSignal = new(false);
         private bool _running = false;
 
-        public CdsDaemon()
+        public CdsDaemon(string configPath = null)
         {
+            _configOverride = configPath;
             LoadConfiguration();
             InitializeEngines();
         }
 
         private void LoadConfiguration()
         {
-            string configPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "whitelist.json");
-            
-            if (!File.Exists(configPath))
-            {
-                configPath = "whitelist.json";
-            }
-
-            if (!File.Exists(configPath))
-            {
-                CdsLogger.Error("Configuration file whitelist.json not found", "CDS");
-                throw new FileNotFoundException("whitelist.json not found");
-            }
+            string currentDirectoryConfig = Path.Combine(Environment.CurrentDirectory, "whitelist.json");
+            string bundledConfig = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "whitelist.json");
+            string configPath = _configOverride ?? (File.Exists(currentDirectoryConfig) ? currentDirectoryConfig : bundledConfig);
 
             try
             {
-                string jsonContent = File.ReadAllText(configPath);
+                // Installed/service deployments only trust the DPAPI-protected
+                // machine configuration. An unprotected file is accepted only
+                // for an explicit test override or an interactive portable run.
+                string jsonContent;
+                if (!string.IsNullOrWhiteSpace(_configOverride))
+                {
+                    jsonContent = ReadBoundedConfiguration(configPath);
+                }
+                else
+                {
+                    jsonContent = ConfigurationProtector.LoadProtectedConfiguration();
+                    if (string.IsNullOrWhiteSpace(jsonContent) && Environment.UserInteractive)
+                    {
+                        string portablePath = File.Exists(currentDirectoryConfig)
+                            ? currentDirectoryConfig
+                            : bundledConfig;
+                        jsonContent = ReadBoundedConfiguration(portablePath);
+                    }
+                }
+                if (string.IsNullOrWhiteSpace(jsonContent))
+                {
+                    throw new FileNotFoundException("No BastionOps configuration was found", configPath);
+                }
+
                 _config = System.Text.Json.JsonSerializer.Deserialize<CdsConfiguration>(jsonContent)
                     ?? throw new InvalidOperationException("Failed to deserialize configuration");
                 
                 // Defensive null initialization for missing config sections
                 _config.logging ??= new LoggingConfig { enabled = false, log_path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "logs", "audit.log") };
+                _config.telemetry ??= new TelemetryConfig();
+                _config.behavioral_detection ??= new BehavioralDetectionConfig();
+                _config.process_telemetry ??= new ProcessTelemetryConfig();
+                _config.windows_event_telemetry ??= new WindowsEventTelemetryConfig();
+                _config.enterprise_security ??= new EnterpriseSecurityConfig();
                 _config.protection_settings ??= new ProtectionSettings
                 {
                     enable_screen_protection = true,
@@ -1716,19 +1549,32 @@ namespace CapabilityDenialSystem
                     enable_network_protection = true,
                     enable_persistence_monitor = true,
                     scan_interval_ms = 1000,
-                    auto_terminate_threats = true
+                    auto_terminate_threats = false
                 };
                 _config.whitelisted_processes ??= new List<WhitelistEntry>();
-                _config.network_rules ??= new NetworkRules
+                  _config.network_rules ??= new NetworkRules
                 {
-                    block_all_outbound_by_default = true,
+                      block_all_outbound_by_default = false,
+                      allow_global_outbound_block = false,
                     allowed_dns_resolvers = new List<string> { "1.1.1.1", "8.8.8.8" }
                 };
                 
-                if (_config.logging.enabled)
-                {
-                    CdsLogger.Initialize(_config.logging.log_path);
-                }
+                _config.protection_settings.scan_interval_ms = Math.Clamp(
+                    _config.protection_settings.scan_interval_ms, 1000, 3600000);
+
+                CdsLogger.Initialize(_config.logging.log_path, _config.logging.enabled);
+                TelemetryStore.Initialize(
+                    ConfigurationPaths.TelemetryDirectory,
+                    _config.telemetry.enabled,
+                    _config.telemetry.max_file_size_mb,
+                    _config.telemetry.retention_days,
+                    _config.telemetry.durable_critical_writes);
+                RemoteTelemetryForwarder.Configure(_config.telemetry.remote);
+                if (string.IsNullOrWhiteSpace(_configOverride))
+                    SensorHealthRegistry.EnablePersistence();
+                else
+                    SensorHealthRegistry.DisablePersistence();
+                CdsLogger.ConfigureBehavioralDetection(_config.behavioral_detection);
                 
                 CdsLogger.Info($"CDS Configuration loaded successfully. Version: {_config.system_version}", "CDS");
                 CdsLogger.Info($"Security Level: {_config.security_level}", "CDS");
@@ -1740,6 +1586,16 @@ namespace CapabilityDenialSystem
             }
         }
 
+        private static string ReadBoundedConfiguration(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+                return null;
+            FileInfo info = new(path);
+            if (info.Length > 1024 * 1024)
+                throw new InvalidDataException("Configuration exceeds the 1 MiB safety limit");
+            return File.ReadAllText(path);
+        }
+
         private void InitializeEngines()
         {
             _screenEngine = new AntiScreenCaptureEngine(_config);
@@ -1747,6 +1603,9 @@ namespace CapabilityDenialSystem
             _injectionMonitor = new ProcessInjectionMonitor(_config);
             _networkEngine = new NetworkProtectionEngine(_config);
             _persistenceMonitor = new PersistenceMonitor(_config);
+            _processTelemetry = new WindowsProcessTelemetryCollector(_config.process_telemetry);
+            _windowsEventTelemetry = new WindowsEventTelemetryCollector(_config.windows_event_telemetry);
+            _enterpriseSecurity = new EnterpriseSecurityMonitor(_config.enterprise_security);
         }
 
         public void Start()
@@ -1764,36 +1623,33 @@ namespace CapabilityDenialSystem
             CdsLogger.Info("=========================================", "CDS");
 
             _running = true;
+            _stopSignal.Reset();
+            _daemonHeartbeat = new SensorHealthHeartbeat("daemon-lifecycle");
 
             try
             {
-                // Register PID with Kernel Driver (Phase 2: IOCTL Communication)
-                int currentPid = System.Diagnostics.Process.GetCurrentProcess().Id;
-                bool kernelRegistered = false;
-                try
-                {
-                    KernelDriverCommunicator.RegisterCdsPid();
-                    kernelRegistered = true;
-                }
-                catch (Exception kex)
-                {
-                    CdsLogger.Warning($"Kernel driver communication failed: {kex.Message}. Running in User-Mode only.", "CDS");
-                }
-                
-                if (kernelRegistered)
-                {
-                    CdsLogger.Info($"Kernel-mode protection ACTIVE. PID {currentPid} registered.", "CDS");
-                }
-                else
-                {
-                    CdsLogger.Warning("Kernel driver not found. Running in User-Mode only.", "CDS");
-                }
-
-                _screenEngine.Start();
-                _keylogEngine.Start();
+                  bool serviceSession = !Environment.UserInteractive ||
+                      System.Diagnostics.Process.GetCurrentProcess().SessionId == 0;
+                  if (serviceSession)
+                  {
+                      // Windows services run in Session 0. UI-bound capture and
+                      // keyboard hooks are not valid there and can terminate the
+                      // service during boot; the interactive console owns those
+                      // sensors when a user session is available.
+                      CdsLogger.Info("Service session detected; deferring screen and keyboard hooks to the interactive sensor host.", "CDS");
+                  }
+                  else
+                  {
+                      _screenEngine.Start();
+                      _keylogEngine.Start();
+                  }
                 _injectionMonitor.Start();
                 _networkEngine.Start();
                 _persistenceMonitor.Start();
+                _processTelemetry.Start();
+                _windowsEventTelemetry.Start();
+                _enterpriseSecurity.Start();
+                AdvancedInjectionMonitor.StartMonitoring();
 
                 CdsLogger.Info("All protection engines started successfully", "CDS");
                 CdsLogger.Info("CDS is now actively protecting the system", "CDS");
@@ -1811,12 +1667,19 @@ namespace CapabilityDenialSystem
             CdsLogger.Info("Stopping CDS...", "CDS");
 
             _running = false;
+            _stopSignal.Set();
+            _daemonHeartbeat?.Dispose();
+            _daemonHeartbeat = null;
 
             _screenEngine?.Stop();
             _keylogEngine?.Stop();
             _injectionMonitor?.Stop();
             _networkEngine?.Stop();
             _persistenceMonitor?.Stop();
+            _processTelemetry?.Stop();
+            _windowsEventTelemetry?.Stop();
+            _enterpriseSecurity?.Stop();
+            AdvancedInjectionMonitor.StopMonitoring();
 
             CdsLogger.Info("CDS stopped gracefully", "CDS");
             CdsLogger.Info("=========================================", "CDS");
@@ -1838,7 +1701,7 @@ namespace CapabilityDenialSystem
             
             while (_running)
             {
-                Thread.Sleep(1000);
+                _stopSignal.Wait(TimeSpan.FromSeconds(1));
             }
         }
     }
@@ -1869,51 +1732,64 @@ namespace CapabilityDenialSystem
             try
             {
                 // 1. Anti-Debug: Native API Check
-                if (IsDebuggerPresent()) 
-                {
-                    CdsLogger.Audit("CRITICAL: Native debugger detected (IsDebuggerPresent). Terminating immediately.", "SecurityEnforcer");
-                    Environment.Exit(1);
-                }
+                if (IsDebuggerPresent())
+                    CdsLogger.Audit("Debugger present; continuing in observable monitor mode.", "SecurityEnforcer");
 
                 bool isRemoteDebugged = false;
                 CheckRemoteDebuggerPresent(Process.GetCurrentProcess().Handle, ref isRemoteDebugged);
                 if (isRemoteDebugged)
-                {
-                    CdsLogger.Audit("CRITICAL: Remote debugger attached. Terminating immediately.", "SecurityEnforcer");
-                    Environment.Exit(1);
-                }
+                    CdsLogger.Audit("Remote debugger present; continuing in observable monitor mode.", "SecurityEnforcer");
 
-                // 2. Anti-Analysis: Suspicious Process Detection (Anti-Forensics & Anti-Dumping)
+                // 2. Record analysis tooling for telemetry. A defensive agent
+                // must not kill debuggers, packet captures, or administrator tools.
                 string[] badProcesses = {
                     "x64dbg", "ollydbg", "cheatengine", "cheatengine-x86_64", 
                     "procmon", "procmon64", "wireshark", "fiddler", 
                     "processhacker", "procdump", "procdump64", "mimikatz", "dumpcap", "autoruns"
                 };
                 var runningProcesses = Process.GetProcesses();
-                foreach (var p in runningProcesses) 
+                foreach (var p in runningProcesses)
                 {
-                    try 
+                    try
                     {
-                        if (badProcesses.Contains(p.ProcessName.ToLower())) 
-                        {
-                            CdsLogger.Audit($"CRITICAL: Analysis tool detected ({p.ProcessName}). Triggering Network Panic and Terminating.", "SecurityEnforcer");
-                            NetworkProtectionEngine.TriggerPanicMode();
-                            Environment.Exit(1);
-                        }
+                        if (badProcesses.Contains(p.ProcessName, StringComparer.OrdinalIgnoreCase))
+                            CdsLogger.Info($"Analysis tool observed: {p.ProcessName}", "SecurityEnforcer");
                     }
                     catch { /* Ignore access denied on system processes */ }
+                    finally { p.Dispose(); }
                 }
 
                 // 3. Process Hardening: Block Dynamic Code Generation (Mitigates some shellcode injection)
                 // Flag 1 = ProhibitDynamicCode
-                var policy = new PROCESS_MITIGATION_DYNAMIC_CODE_POLICY { Flags = 1 }; 
-                SetProcessMitigationPolicy(2, ref policy, Marshal.SizeOf(policy)); // 2 = ProcessDynamicCodePolicy
+                bool mitigationApplied = false;
+                bool serviceSession = !Environment.UserInteractive || Process.GetCurrentProcess().SessionId == 0;
+                if (serviceSession)
+                {
+                    // WMI and Event Log providers used by the service may JIT
+                    // managed callbacks after OnStart. Applying ProhibitDynamicCode
+                    // before those providers are fully initialized can terminate
+                    // the process from an asynchronous callback. Keep service
+                    // availability deterministic and record the deferred policy;
+                    // the kernel boundary and the remaining process hardening stay
+                    // active.
+                    CdsLogger.Info("Service session detected; dynamic-code mitigation deferred for WMI/Event Log compatibility.", "SecurityEnforcer");
+                }
+                else if (string.Equals(Process.GetCurrentProcess().ProcessName, "CapabilityDenialSystem", StringComparison.OrdinalIgnoreCase))
+                {
+                    var policy = new PROCESS_MITIGATION_DYNAMIC_CODE_POLICY { Flags = 1 };
+                    mitigationApplied = SetProcessMitigationPolicy(2, ref policy, Marshal.SizeOf(policy)); // 2 = ProcessDynamicCodePolicy
+                }
+                else
+                {
+                    CdsLogger.Info("Process mitigation skipped outside the BastionOps executable.", "SecurityEnforcer");
+                }
 
-                CdsLogger.Audit("Process mitigations and anti-debug checks applied successfully.", "SecurityEnforcer");
+                CdsLogger.Audit($"Process mitigation policy applied: {mitigationApplied}.", "SecurityEnforcer");
             }
             catch (Exception ex)
             {
                 CdsLogger.Audit($"Warning: Security enforcement partially failed: {ex.Message}", "SecurityEnforcer");
+                StartupDiagnostics.Record("Security enforcement failed", ex);
             }
         }
     }
@@ -1924,29 +1800,94 @@ namespace CapabilityDenialSystem
 
     public static class ConfigurationProtector
     {
-        private static readonly string ConfigPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "CDS", "whitelist.json");
+        private static readonly string ConfigPath = ConfigurationPaths.ProtectedConfigPath;
+        private const int MaxConfigurationBytes = 1024 * 1024;
 
         public static void ProtectConfiguration()
         {
             try
             {
-                if (File.Exists(ConfigPath))
+                if (!File.Exists(ConfigPath))
+                    return;
+
+                if (File.Exists(ConfigPath + ".enc"))
                 {
-                    byte[] plaintext = File.ReadAllBytes(ConfigPath);
-                    // Encrypt using LocalMachine scope (only this PC can decrypt it)
-                    byte[] encrypted = System.Security.Cryptography.ProtectedData.Protect(
-                        plaintext, 
-                        null, 
-                        System.Security.Cryptography.DataProtectionScope.LocalMachine);
-                    
-                    File.WriteAllBytes(ConfigPath + ".enc", encrypted);
-                    File.Delete(ConfigPath); // Remove plaintext version
-                    CdsLogger.Audit("Configuration encrypted and secured via DPAPI.", "ConfigurationProtector");
+                    // Never silently replace an existing protected policy from a
+                    // plaintext file during service startup. Remove a leftover
+                    // plaintext copy and require explicit provisioning for edits.
+                    File.Delete(ConfigPath);
+                    CdsLogger.Warning("Removed unexpected plaintext configuration; protected policy was retained.", "ConfigurationProtector");
+                    return;
                 }
+
+                ProvisionConfiguration();
             }
             catch (Exception ex)
             {
                 CdsLogger.Audit($"Warning: Configuration protection failed: {ex.Message}", "ConfigurationProtector");
+            }
+        }
+
+        public static bool ProvisionConfiguration()
+        {
+            string encryptedPath = ConfigPath + ".enc";
+            string temporaryPath = encryptedPath + ".tmp." + Guid.NewGuid().ToString("N");
+            try
+            {
+                if (!File.Exists(ConfigPath))
+                    return false;
+
+                FileInfo info = new(ConfigPath);
+                if (info.Length <= 0 || info.Length > MaxConfigurationBytes)
+                    throw new InvalidDataException("Configuration size is outside the permitted range");
+
+                byte[] plaintext = File.ReadAllBytes(ConfigPath);
+                using (System.Text.Json.JsonDocument.Parse(plaintext))
+                {
+                    // Parse-only validation rejects malformed or non-JSON policy
+                    // before it can replace the active encrypted configuration.
+                }
+
+                byte[] encrypted = System.Security.Cryptography.ProtectedData.Protect(
+                    plaintext,
+                    null,
+                    System.Security.Cryptography.DataProtectionScope.LocalMachine);
+
+                Directory.CreateDirectory(Path.GetDirectoryName(ConfigPath));
+                using (var stream = new FileStream(
+                    temporaryPath,
+                    FileMode.CreateNew,
+                    FileAccess.Write,
+                    FileShare.None,
+                    64 * 1024,
+                    FileOptions.WriteThrough))
+                {
+                    stream.Write(encrypted, 0, encrypted.Length);
+                    stream.Flush(true);
+                }
+
+                if (File.Exists(encryptedPath))
+                    File.Replace(temporaryPath, encryptedPath, null, true);
+                else
+                    File.Move(temporaryPath, encryptedPath);
+
+                File.Delete(ConfigPath);
+                CdsLogger.Audit("Configuration provisioned and protected via machine-scope DPAPI.", "ConfigurationProtector");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                try
+                {
+                    if (File.Exists(temporaryPath))
+                        File.Delete(temporaryPath);
+                }
+                catch
+                {
+                    // Do not mask the provisioning failure.
+                }
+                CdsLogger.Error($"Configuration provisioning failed: {ex.Message}", "ConfigurationProtector");
+                return false;
             }
         }
 
@@ -1957,17 +1898,18 @@ namespace CapabilityDenialSystem
                 string encPath = ConfigPath + ".enc";
                 if (File.Exists(encPath))
                 {
+                    FileInfo info = new(encPath);
+                    if (info.Length <= 0 || info.Length > MaxConfigurationBytes * 2)
+                        return null;
+
                     byte[] encrypted = File.ReadAllBytes(encPath);
                     byte[] plaintext = System.Security.Cryptography.ProtectedData.Unprotect(
                         encrypted, 
                         null, 
                         System.Security.Cryptography.DataProtectionScope.LocalMachine);
+                    if (plaintext.Length <= 0 || plaintext.Length > MaxConfigurationBytes)
+                        return null;
                     return Encoding.UTF8.GetString(plaintext);
-                }
-                else if (File.Exists(ConfigPath))
-                {
-                    // Fallback for first run before encryption
-                    return File.ReadAllText(ConfigPath);
                 }
             }
             catch (Exception ex)
@@ -1990,7 +1932,10 @@ namespace CapabilityDenialSystem
         {
             try
             {
-                string cdsDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "CDS");
+                if (_watcher != null)
+                    return;
+
+                string cdsDir = ConfigurationPaths.RootDirectory;
                 if (!Directory.Exists(cdsDir)) Directory.CreateDirectory(cdsDir);
 
                 _watcher = new FileSystemWatcher(cdsDir)
@@ -2013,21 +1958,39 @@ namespace CapabilityDenialSystem
             }
         }
 
+        public static void StopMonitoring()
+        {
+            try
+            {
+                if (_watcher == null)
+                    return;
+
+                _watcher.EnableRaisingEvents = false;
+                _watcher.Changed -= OnFileSystemChanged;
+                _watcher.Created -= OnFileSystemChanged;
+                _watcher.Deleted -= OnFileSystemChanged;
+                _watcher.Renamed -= OnFileSystemChanged;
+                _watcher.Dispose();
+                _watcher = null;
+                CdsLogger.Audit("File Integrity Monitoring stopped.", "FileIntegrityMonitor");
+            }
+            catch (Exception ex)
+            {
+                CdsLogger.Warning($"Warning: FIM failed to stop: {ex.Message}", "FileIntegrityMonitor");
+            }
+        }
+
         private static void OnFileSystemChanged(object sender, FileSystemEventArgs e)
         {
-            // Ignore our own log files to prevent loops
-            if (e.FullPath.ToLower().Contains("audit.log") || e.FullPath.ToLower().Contains("setup.log")) return;
+            // Ignore our own log/telemetry files to prevent event loops.
+            if (e.FullPath.Contains("audit.log", StringComparison.OrdinalIgnoreCase) ||
+                e.FullPath.Contains("events-", StringComparison.OrdinalIgnoreCase) ||
+                e.FullPath.Contains("setup.log", StringComparison.OrdinalIgnoreCase))
+                return;
 
-            CdsLogger.Audit($"CRITICAL: Unauthorized file system change detected in CDS directory! File: {e.Name}, ChangeType: {e.ChangeType}", "FileIntegrityMonitor");
-            
-            // Trigger immediate isolation
-            try 
-            {
-                NetworkProtectionEngine.TriggerPanicMode();
-            } 
-            catch { }
-            
-            Environment.Exit(1);
+            CdsLogger.Threat(
+                $"File system change detected in BastionOps directory. File: {e.Name}, ChangeType: {e.ChangeType}",
+                "FileIntegrityMonitor");
         }
     }
 
@@ -2049,11 +2012,29 @@ namespace CapabilityDenialSystem
                 _moduleLoadWatcher.EventArrived += OnModuleLoaded;
                 _moduleLoadWatcher.Start();
 
-                CdsLogger.Audit("AdvancedInjectionMonitor", "Kernel-level Module Load monitoring (ETW/WMI) started.");
+                CdsLogger.Audit("Kernel-level Module Load monitoring (ETW/WMI) started.", "AdvancedInjectionMonitor");
             }
             catch (Exception ex)
             {
-                CdsLogger.Audit("AdvancedInjectionMonitor", $"Warning: ETW Module monitoring failed to start: {ex.Message}");
+                CdsLogger.Audit($"Warning: ETW Module monitoring failed to start: {ex.Message}", "AdvancedInjectionMonitor");
+            }
+        }
+
+        public static void StopMonitoring()
+        {
+            try
+            {
+                if (_moduleLoadWatcher != null)
+                {
+                    _moduleLoadWatcher.EventArrived -= OnModuleLoaded;
+                    _moduleLoadWatcher.Stop();
+                    _moduleLoadWatcher.Dispose();
+                    _moduleLoadWatcher = null;
+                }
+            }
+            catch (Exception ex)
+            {
+                CdsLogger.Warning($"Failed to stop module-load monitoring: {ex.Message}", "AdvancedInjectionMonitor");
             }
         }
 
@@ -2084,21 +2065,12 @@ namespace CapabilityDenialSystem
 
                     if (!isTrustedPath && isSuspiciousPath)
                     {
-                        CdsLogger.Audit("AdvancedInjectionMonitor", $"CRITICAL: Suspicious module load detected! Process: {processName}, Module: {fileName}");
-                        
-                        // High confidence threat: Trigger Panic Mode immediately
-                        try 
-                        {
-                            NetworkProtectionEngine.TriggerPanicMode();
-                        } 
-                        catch { }
-                        
-                        Environment.Exit(1);
+                        CdsLogger.Threat($"Suspicious module load detected. Process: {processName}, Module: {fileName}", "AdvancedInjectionMonitor");
                     }
                     else if (!isTrustedPath)
                     {
                         // Medium confidence: Log it for forensic analysis
-                        CdsLogger.Audit("AdvancedInjectionMonitor", $"WARNING: Untrusted module loaded in critical process. Process: {processName}, Module: {fileName}");
+                        CdsLogger.Warning($"Untrusted module loaded in critical process. Process: {processName}, Module: {fileName}", "AdvancedInjectionMonitor");
                     }
                 }
             }
@@ -2111,136 +2083,270 @@ namespace CapabilityDenialSystem
 
     #endregion
 
-    #region String Obfuscation & Memory Security
-
-    public static class StringObfuscator
-    {
-        // Simple XOR obfuscation to hide sensitive strings from static analysis (e.g., 'strings' command)
-        private static readonly byte[] Key = { 0x5A, 0x3F, 0x9C, 0x12, 0x77, 0x8B, 0x4D, 0xE1 };
-
-        [DllImport("kernel32.dll", SetLastError = true)]
-        private static extern void RtlZeroMemory(IntPtr dst, int length);
-
-        public static string Decode(string encoded)
-        {
-            try
-            {
-                byte[] bytes = Convert.FromBase64String(encoded);
-                for (int i = 0; i < bytes.Length; i++)
-                {
-                    bytes[i] = (byte)(bytes[i] ^ Key[i % Key.Length]);
-                }
-                return System.Text.Encoding.UTF8.GetString(bytes);
-            }
-            catch
-            {
-                return encoded; // Fallback to prevent crashes
-            }
-        }
-
-        public static string Encode(string plain)
-        {
-            byte[] bytes = System.Text.Encoding.UTF8.GetBytes(plain);
-            for (int i = 0; i < bytes.Length; i++)
-            {
-                bytes[i] = (byte)(bytes[i] ^ Key[i % Key.Length]);
-            }
-            return Convert.ToBase64String(bytes);
-        }
-
-        public static void SecureClear(byte[] data)
-        {
-            if (data == null) return;
-            var handle = GCHandle.Alloc(data, GCHandleType.Pinned);
-            try
-            {
-                RtlZeroMemory(handle.AddrOfPinnedObject(), data.Length);
-            }
-            finally
-            {
-                handle.Free();
-            }
-            Array.Clear(data, 0, data.Length);
-        }
-    }
-
-    #endregion
-
     #region Program Entry Point
 
     class Program
     {
         static void Main(string[] args)
         {
+            StartupDiagnostics.InstallGlobalHandlers();
             try
             {
-                Console.WriteLine("[1] Starting BastionOps...");
-                
-                Console.WriteLine("[2] Calling SecurityEnforcer...");
-                SecurityEnforcer.EnforceSecurity();
-                Console.WriteLine("[2] SecurityEnforcer DONE.");
-                
-                Console.WriteLine("[3] Calling KernelDriverCommunicator...");
-                KernelDriverCommunicator.RegisterCdsPid();
-                Console.WriteLine("[3] KernelDriverCommunicator DONE.");
-                
-                Console.WriteLine("[4] Calling ConfigurationProtector...");
-                ConfigurationProtector.ProtectConfiguration();
-                Console.WriteLine("[4] ConfigurationProtector DONE.");
-                
-                Console.WriteLine("[5] Calling FileIntegrityMonitor...");
-                FileIntegrityMonitor.StartMonitoring();
-                Console.WriteLine("[5] FileIntegrityMonitor DONE.");
-                
+                if (args.Contains("--provision-config"))
+                {
+                      if (!IsAdministrator())
+                      {
+                          Console.Error.WriteLine("Provisioning the protected policy requires Administrator privileges.");
+                          Environment.ExitCode = 5;
+                          return;
+                      }
+                    bool provisioned = ConfigurationProtector.ProvisionConfiguration();
+                    Console.WriteLine(provisioned ? "Configuration provisioned and protected." : "Configuration was not provisioned.");
+                    Environment.ExitCode = provisioned ? 0 : 1;
+                    return;
+                }
+
+                if (args.Contains("--refresh-baseline"))
+                {
+                    if (!IsAdministrator())
+                    {
+                        Console.Error.WriteLine("Refreshing the enterprise baseline requires Administrator privileges.");
+                        Environment.ExitCode = 5;
+                        return;
+                    }
+                    Environment.ExitCode = EnterpriseSecurityMonitor.RefreshBaseline();
+                    return;
+                }
+
+                if (args.Contains("--scan-file"))
+                {
+                    string path = ReadArgumentValue(args, "--scan-file");
+                    AmsiScanResult result = AmsiScanner.ScanFile(path);
+                    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(result));
+                    Environment.ExitCode = !result.Supported ? 2 : result.Detected ? 10 : string.IsNullOrWhiteSpace(result.Error) ? 0 : 3;
+                    return;
+                }
+
+                if (args.Contains("--quarantine-file"))
+                {
+                    if (!IsAdministrator())
+                    {
+                        Console.Error.WriteLine("La cuarentena requiere privilegios de Administrador.");
+                        Environment.ExitCode = 5;
+                        return;
+                    }
+                    string path = ReadArgumentValue(args, "--quarantine-file");
+                    string reason = ReadArgumentValue(args, "--reason");
+                    QuarantineResult result = new QuarantineManager().QuarantineFile(path, reason, "operator-cli");
+                    Console.WriteLine(result.Message);
+                    if (result.Success)
+                        Console.WriteLine($"Quarantine ID: {result.QuarantineId}");
+                    Environment.ExitCode = result.Success ? 0 : 1;
+                    return;
+                }
+
+                if (args.Contains("--restore-quarantine"))
+                {
+                    if (!IsAdministrator())
+                    {
+                        Console.Error.WriteLine("La restauración requiere privilegios de Administrador.");
+                        Environment.ExitCode = 5;
+                        return;
+                    }
+                    QuarantineResult result = new QuarantineManager().RestoreFile(ReadArgumentValue(args, "--restore-quarantine"));
+                    Console.WriteLine(result.Message);
+                    Environment.ExitCode = result.Success ? 0 : 1;
+                    return;
+                }
+
+                if (args.Contains("--quarantine-list"))
+                {
+                    foreach (QuarantineItem item in new QuarantineManager().List())
+                        Console.WriteLine($"{item.quarantine_id} | {item.quarantined_utc:O} | {item.sha256} | {item.original_path}");
+                    return;
+                }
+
+                if (args.Contains("--update-verify") || args.Contains("--update-prepare"))
+                {
+                    string manifestPath = ReadArgumentValue(args, "--update-manifest");
+                    string packagePath = ReadArgumentValue(args, "--update-package");
+                    string publicKeyPath = ReadArgumentValue(args, "--update-public-key");
+                    SignedUpdateManifest manifest = LoadUpdateManifest(manifestPath);
+                    string publicKey = File.ReadAllText(publicKeyPath);
+                    SignedUpdateVerification verification = SignedUpdateManager.Verify(manifest, packagePath, publicKey);
+                    Console.WriteLine(verification.Reason);
+                    if (!verification.Valid)
+                    {
+                        Environment.ExitCode = 1;
+                        return;
+                    }
+                    if (args.Contains("--update-prepare"))
+                    {
+                        if (!IsAdministrator())
+                        {
+                            Console.Error.WriteLine("Preparar una actualización requiere privilegios de Administrador.");
+                            Environment.ExitCode = 5;
+                            return;
+                        }
+                        string installDirectory = ReadArgumentValue(args, "--install-directory");
+                        if (string.IsNullOrWhiteSpace(installDirectory))
+                            installDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "BastionOps");
+                        SignedUpdateTransaction transaction = SignedUpdateManager.Prepare(manifest, packagePath, publicKey, installDirectory);
+                        Console.WriteLine($"Update journal: {transaction.JournalPath}");
+                    }
+                    return;
+                }
+
+                if (args.Contains("--update-apply") || args.Contains("--update-rollback"))
+                {
+                    if (!IsAdministrator())
+                    {
+                        Console.Error.WriteLine("Aplicar o revertir una actualización requiere privilegios de Administrador.");
+                        Environment.ExitCode = 5;
+                        return;
+                    }
+                    SignedUpdateTransaction transaction = SignedUpdateManager.ReadTransaction(ReadArgumentValue(args, "--update-journal"));
+                    string installDirectory = ReadArgumentValue(args, "--install-directory");
+                    if (string.IsNullOrWhiteSpace(installDirectory))
+                        installDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "BastionOps");
+                    if (args.Contains("--update-apply"))
+                        SignedUpdateManager.Apply(transaction, installDirectory);
+                    else
+                        SignedUpdateManager.Rollback(transaction, installDirectory);
+                    Console.WriteLine("Update operation completed.");
+                    return;
+                }
+
+                if (args.Contains("--control-action"))
+                {
+                    string action = ReadArgumentValue(args, "--control-action");
+                    Environment.ExitCode = ControlPanelActions.ExecuteElevatedAction(action);
+                    return;
+                }
+
+                if (args.Contains("--analyze") || args.Contains("-a"))
+                {
+                    TelemetryStore.Initialize(ConfigurationPaths.TelemetryDirectory, true, 25, 14);
+                    Console.WriteLine(TelemetryStore.Summarize(TimeSpan.FromDays(1)).ToDisplayString());
+                    IReadOnlyList<IncidentRecord> incidents = TelemetryStore.ReadRecentIncidents(TimeSpan.FromDays(1));
+                    Console.WriteLine($"Recent incidents: {incidents.Count}");
+                    foreach (IncidentRecord incident in incidents.Take(20))
+                        Console.WriteLine($"  {incident.ToDisplayString()}");
+                    return;
+                }
+
+                if (args.Contains("--incidents"))
+                {
+                    TelemetryStore.Initialize(ConfigurationPaths.TelemetryDirectory, true, 25, 14);
+                    IReadOnlyList<IncidentRecord> incidents = TelemetryStore.ReadRecentIncidents(TimeSpan.FromDays(7));
+                    if (incidents.Count == 0)
+                    {
+                        Console.WriteLine("No incidents found in the last 7 days.");
+                        return;
+                    }
+
+                    foreach (IncidentRecord incident in incidents.Take(100))
+                        Console.WriteLine(incident.ToDisplayString());
+                    return;
+                }
+
+                if (args.Contains("--integrity"))
+                {
+                    TelemetryStore.Initialize(ConfigurationPaths.TelemetryDirectory, true, 25, 14);
+                    Console.WriteLine(TelemetryStore.VerifyIntegrity(TimeSpan.FromDays(14)).ToDisplayString());
+                    return;
+                }
+
+                if (args.Contains("--health"))
+                {
+                    SensorHealthRegistry.EnablePersistence();
+                    Console.WriteLine(SensorHealthRegistry.Snapshot().ToDisplayString());
+                    return;
+                }
+
+                if (args.Contains("--service") || args.Contains("-s"))
+                {
+                    // ServiceBase performs the SCM handshake. A plain while-loop
+                    // is not a Windows service and can time out during boot.
+                    ServiceBase.Run(new BastionOpsWindowsService());
+                    return;
+                }
+
+              if (args.Contains("--control") || args.Contains("--open-control") || args.Contains("--tray") || args.Contains("-t") ||
+                  (args.Length == 0 && Environment.UserInteractive))
+                {
+                    // The control panel is intentionally independent from the
+                    // protection lifetime. It observes and controls the service;
+                    // it must never host a second daemon in the user session.
+                    Application.EnableVisualStyles();
+                    Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+                    Application.SetCompatibleTextRenderingDefault(false);
+                    using var controlPanel = new CdsTrayApp();
+                    Application.Run(controlPanel);
+                    return;
+                }
+
+              if (!Environment.UserInteractive)
+              {
+                  // A non-interactive launch without an explicit mode is most
+                  // likely SCM or a scheduled host. Keep it service-shaped
+                  // instead of starting a console loop that cannot be seen.
+                  ServiceBase.Run(new BastionOpsWindowsService());
+                  return;
+              }
+
+              Console.WriteLine("[1] Starting BastionOps interactive daemon...");
+                BastionOpsBootstrap.Initialize();
+                Console.WriteLine("[2] Bootstrap completed.");
+
                 Console.WriteLine("[6] All modules initialized successfully!");
                 Console.OutputEncoding = Encoding.UTF8;
-                
+
                 Console.WriteLine("==============================================");
                 Console.WriteLine("   CAPABILITY DENIAL SYSTEM (CDS) v2.1");
                 Console.WriteLine("   Advanced Host-Based Protection");
                 Console.WriteLine("==============================================");
                 Console.WriteLine();
 
-                // Check for tray mode argument
-                if (args.Contains("--tray") || args.Contains("-t"))
-                {
-                    Application.EnableVisualStyles();
-                    Application.SetCompatibleTextRenderingDefault(false);
-                    
-                    using (var trayApp = new CdsTrayApp())
-                    {
-                        Thread daemonThread = new Thread(() =>
-                        {
-                            CdsDaemon daemon = new CdsDaemon();
-                            daemon.RunAsService();
-                        });
-                        daemonThread.IsBackground = true;
-                        daemonThread.Start();
-                        
-                        Application.Run(trayApp);
-                    }
-
-                    return;
-                }
-
                 CdsDaemon daemon = new CdsDaemon();
-
-                if (args.Contains("--service") || args.Contains("-s"))
-                {
-                    Console.WriteLine("Running as background service...");
-                    daemon.RunAsService();
-                }
-                else
-                {
-                    daemon.RunInteractive();
-                }
+                daemon.RunInteractive();
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[FATAL ERROR] {ex.Message}");
-                Console.WriteLine(ex.StackTrace);
+                CdsLogger.Error($"Fatal startup failure: {ex.Message}", "Program");
+                if (Environment.UserInteractive)
+                    Console.WriteLine($"[FATAL ERROR] {ex.Message}");
                 Environment.Exit(1);
             }
+        }
+
+        private static string ReadArgumentValue(string[] args, string argumentName)
+        {
+            if (args == null || string.IsNullOrWhiteSpace(argumentName))
+                return string.Empty;
+            for (int index = 0; index < args.Length - 1; index++)
+            {
+                if (string.Equals(args[index], argumentName, StringComparison.OrdinalIgnoreCase))
+                    return args[index + 1] ?? string.Empty;
+            }
+            return string.Empty;
+        }
+
+        private static SignedUpdateManifest LoadUpdateManifest(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+                throw new FileNotFoundException("No se encontró el manifiesto de actualización.", path);
+            return System.Text.Json.JsonSerializer.Deserialize<SignedUpdateManifest>(File.ReadAllText(path))
+                ?? throw new InvalidDataException("El manifiesto de actualización no es válido.");
+        }
+
+        private static bool IsAdministrator()
+        {
+            if (!OperatingSystem.IsWindows())
+                return false;
+            using WindowsIdentity identity = WindowsIdentity.GetCurrent();
+            WindowsPrincipal principal = new(identity);
+            return principal.IsInRole(WindowsBuiltInRole.Administrator);
         }
     }
 

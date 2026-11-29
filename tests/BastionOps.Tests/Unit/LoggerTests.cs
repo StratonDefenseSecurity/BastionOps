@@ -123,7 +123,7 @@ public class LoggerTests : IDisposable
     }
 
     [Fact]
-    public void Log_WithSpecialCharacters_PreservesContent()
+    public void Log_WithSpecialCharacters_SanitizesControlCharacters()
     {
         CdsLogger.Initialize(_logPath);
         string special = "Special: \"quotes\" <tags> & ampersands \n newlines";
@@ -131,6 +131,7 @@ public class LoggerTests : IDisposable
         CdsLogger.Info(special, "Test");
 
         string content = File.ReadAllText(_logPath);
-        Assert.Contains(special, content);
+        Assert.Contains("Special: \"quotes\" <tags> & ampersands", content);
+        Assert.DoesNotContain("\n newlines", content);
     }
 }
